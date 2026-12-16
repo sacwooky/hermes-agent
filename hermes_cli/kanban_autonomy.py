@@ -2639,7 +2639,7 @@ def sweep_pending_robin_verdicts(
     conn: sqlite3.Connection,
     *,
     board: Optional[str] = None,
-    robin_ssh: str = "robin",
+    robin_ssh: str = "sh-review",
     key_path: Optional[str] = None,
 ) -> dict:
     """Record signed Robin verdicts pending on Robin's host (in-loop courier).
@@ -2738,7 +2738,7 @@ def run_autonomy_tick(
             assignee: integrator
           verdict_courier:
             enabled: true
-            robin_ssh: robin
+            robin_ssh: sh-review
 
     Every sweep is individually guarded; a failure in one never stops
     the others or the dispatcher tick (same isolation philosophy as the
@@ -2788,7 +2788,7 @@ def run_autonomy_tick(
             out["verdict_courier"] = sweep_pending_robin_verdicts(
                 conn,
                 board=board,
-                robin_ssh=str(vc_cfg.get("robin_ssh") or "robin"),
+                robin_ssh=str(vc_cfg.get("robin_ssh") or "sh-review"),
                 key_path=vc_cfg.get("key_path") or None,
             )
         except Exception:
