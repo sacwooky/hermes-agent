@@ -178,6 +178,11 @@ from hermes_cli.env_loader import load_hermes_dotenv
 from utils import base_url_host_matches
 
 _hermes_home = get_hermes_home()
+
+# Legacy project-level fallback config, read only when it already exists.
+# save_config_value() never creates it: writing into the install/checkout
+# directory leaks settings into every other process using that checkout.
+_PROJECT_CONFIG_PATH = Path(__file__).parent / 'cli-config.yaml'
 _project_env = Path(__file__).parent / '.env'
 load_hermes_dotenv(hermes_home=_hermes_home, project_env=_project_env)
 
@@ -372,7 +377,7 @@ def load_cli_config() -> Dict[str, Any]:
     """
     # Check user config first ({HERMES_HOME}/config.yaml)
     user_config_path = _hermes_home / 'config.yaml'
-    project_config_path = Path(__file__).parent / 'cli-config.yaml'
+    project_config_path = _PROJECT_CONFIG_PATH
 
     # --ignore-user-config: force-skip the user config.yaml (still honor project
     # config as a fallback so defaults stay sensible).
@@ -3314,7 +3319,10 @@ def save_config_value(key_path: str, value: any) -> bool:
     
     Respects the same lookup order as load_cli_config():
     1. ~/.hermes/config.yaml (user config - preferred, used if it exists)
-    2. ./cli-config.yaml (project config - fallback)
+    2. ./cli-config.yaml (project config - only if it already exists)
+    If neither exists, the user config is created. The project config is
+    never created here: a new file in the checkout would leak this value into
+    every other process loading config from the same checkout.
     
     Args:
         key_path: Dot-separated path like "agent.system_prompt"
@@ -3325,8 +3333,11 @@ def save_config_value(key_path: str, value: any) -> bool:
     """
     # Use the same precedence as load_cli_config: user config first, then project config
     user_config_path = _hermes_home / 'config.yaml'
-    project_config_path = Path(__file__).parent / 'cli-config.yaml'
-    config_path = user_config_path if user_config_path.exists() else project_config_path
+    project_config_path = _PROJECT_CONFIG_PATH
+    if user_config_path.exists() or not project_config_path.exists():
+        config_path = user_config_path
+    else:
+        config_path = project_config_path
     
     try:
         # Ensure parent directory exists (for ~/.hermes/config.yaml on first use)
@@ -6363,7 +6374,7 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin):
         terminal_timeout = os.getenv("TERMINAL_TIMEOUT", "60")
         
         user_config_path = _hermes_home / 'config.yaml'
-        project_config_path = Path(__file__).parent / 'cli-config.yaml'
+        project_config_path = _PROJECT_CONFIG_PATH
         if user_config_path.exists():
             config_path = user_config_path
         else:
