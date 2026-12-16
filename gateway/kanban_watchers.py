@@ -1739,9 +1739,9 @@ class GatewayKanbanWatchersMixin:
                             "task_id": tid,
                             "msg": (
                                 f"🕗 Review queued {hours:.1f}h — {slug}/{tid}: "
-                                f"{row['title'][:100]}. Robin appears unreachable "
+                                f"{row['title'][:100]}. sh-review appears unreachable "
                                 "or quota-walled; reviews queue and never skip. "
-                                "Check `ssh robin` / the Robin WebUI."
+                                "Check `ssh sh-review` / the sh-review WebUI."
                             ),
                         })
                 finally:
