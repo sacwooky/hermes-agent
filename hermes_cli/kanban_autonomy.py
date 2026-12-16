@@ -3,7 +3,7 @@
 Implements the autonomous-execution layer approved in
 ``decision-autonomous-three-gate-orchestration-v1`` (vault run
 2026-06-12-351): between PRD approval (G1) and epic acceptance (G3),
-boards run unattended — build → Robin review → QA → integrate → demo —
+boards run unattended — build → sh-review review → QA → integrate → demo —
 with the dispatcher tick driving three sweeps from this module:
 
 1. **Epic acceptance (G3)** — when an epic root completes, generate
@@ -15,8 +15,8 @@ with the dispatcher tick driving three sweeps from this module:
    acceptance once the fix lands.
 
 2. **Verdict integrity** — :func:`record_review_verdict` is the only
-   sanctioned path for honoring a Robin review verdict. It requires an
-   HMAC-SHA256 signature with the shared Robin verdict key, an
+   sanctioned path for honoring an sh-review verdict. It requires an
+   HMAC-SHA256 signature with the shared sh-review verdict key, an
    out-of-band fetch channel, and an existing vault run record. A
    verdict that fails any check leaves the task in place and emits
    ``verdict_rejected`` (closes the FluxCreds R6 fabrication class).
@@ -135,10 +135,10 @@ def _load_verdict_key(key_path: Optional[str] = None) -> bytes:
     data = p.read_bytes().strip()
     if not data:
         raise ValueError(f"verdict key at {p} is empty")
-    # Match robin:send-review.sh's key handling: a hex-string key file is
+    # Match sh-review send-review.sh's key handling: a hex-string key file is
     # decoded to its raw bytes (the key was generated as `xxd -p` hex); a
     # non-hex key is used as raw bytes. Without this the HMAC key differs from
-    # Robin's signer and EVERY signature mis-verifies (verdict-record bug,
+    # sh-review's signer and EVERY signature mis-verifies (verdict-record bug,
     # 2026-06-13).
     try:
         return bytes.fromhex(data.decode("ascii").strip())
@@ -257,7 +257,7 @@ def record_review_verdict(
     board: Optional[str] = None,
     expected_review_type: Optional[str] = None,
 ) -> dict:
-    """Honor a signed Robin review verdict — the ONLY path out of review.
+    """Honor a signed sh-review verdict — the ONLY path out of review.
 
     ``expected_review_type`` is set by the SC-gate dispatch (WIREFRAME-SC /
     PRD-SC) to make the Supreme Court contract REQUIRED rather than opt-in: when
@@ -270,7 +270,7 @@ def record_review_verdict(
       1. ``fetched_via`` is an out-of-band channel (``robin-api`` /
          ``robin-ssh``) — local-worktree files are categorically refused.
       2. HMAC-SHA256 signature over the exact payload bytes verifies
-         against the shared Robin verdict key.
+         against the shared sh-review verdict key.
       3. Payload parses, names this task, and carries a valid verdict.
       4. The referenced vault run record exists; when the payload pins
          ``run_record_sha256`` the file hash must match.
@@ -316,7 +316,7 @@ def record_review_verdict(
         return _reject("payload is not a JSON object")
 
     # Signature is HMAC over the CANONICAL payload — matching the deployed
-    # robin:send-review.sh signer: json.dumps(payload, sort_keys=True,
+    # sh-review send-review.sh signer: json.dumps(payload, sort_keys=True,
     # separators=(",",":"), ensure_ascii=False). Verifying over canonical form
     # (not raw bytes) lets the courier pass the payload however it serialized
     # it without a byte-exact round-trip. Fall back to raw-bytes verification
@@ -363,7 +363,7 @@ def record_review_verdict(
         if violation:
             return _reject(violation)
 
-    # Normalize Robin's verdict vocabulary to the two lifecycle outcomes.
+    # Normalize sh-review's verdict vocabulary to the two lifecycle outcomes.
     # send-review.sh emits BUILD_READY / PASS / PASS_WITH_NOTES /
     # CHANGES_REQUESTED / BLOCK / REVISE (any case); the v18 SC contract emits
     # Approved / Approved-with-minor-notes / Rejected-for-revision /
@@ -386,7 +386,7 @@ def record_review_verdict(
         return _reject(f"unrecognized verdict={raw_verdict!r} from Robin")
 
     # run_record is OPTIONAL: send-review.sh's signed verdict is itself the
-    # provenance (HMAC + out-of-band fetch from Robin's host). When a payload
+    # provenance (HMAC + out-of-band fetch from sh-review's host). When a payload
     # DOES pin a vault run_record, validate it; otherwise the signature stands.
     run_record = str(payload.get("run_record") or "").strip()
     if run_record:
@@ -410,7 +410,7 @@ def record_review_verdict(
     findings = payload.get("findings") or payload.get("risks") or []
     model_lane = payload.get("model_lane") or payload.get("lane")
     lanes_run = payload.get("lanes_run")
-    fusion_run_id = payload.get("fusion_run_id")  # Phase 6: L2 Robin Fusion run id
+    fusion_run_id = payload.get("fusion_run_id")  # Phase 6: L2 sh-review Fusion run id
     fusion_confidence = payload.get("confidence")  # Phase 6: confidence × risk object
 
     # R8 — reject HOLLOW pass verdicts. A real review records the lane(s) that ran;
@@ -835,7 +835,7 @@ def record_conformance_verdict(
     run_record: "str | None" = None,
     crosscheck: bool = False,
 ) -> None:
-    """Record a Robin-signed conformance verdict on the epic task.
+    """Record an sh-review-signed conformance verdict on the epic task.
 
     Called by the verdict courier (record-robin-verdict.sh equivalent for
     conformance).
@@ -861,7 +861,7 @@ def record_conformance_verdict(
     kind = kind_map.get(axis)
     if not kind:
         raise ValueError(f"Unknown conformance axis: {axis!r}")
-    # ENFORCED invariant (Robin run 540): an advisory axis can NEVER be recorded on the
+    # ENFORCED invariant (sh-review run 540): an advisory axis can NEVER be recorded on the
     # crosscheck/blocking path. Previously documented-only; now code-enforced.
     if axis in _ADVISORY_CONFORMANCE_AXES and crosscheck:
         raise ValueError(
@@ -1629,14 +1629,14 @@ def generate_epic_acceptances(
             acceptance_packet["conformance_verdicts"] = conformance
         # WI-C9: annotate the G3 packet with loop capacity/confidence so the operator
         # sees whether the epic was decided at full or degraded capacity. Phase-3
-        # minimal signal (conformance-derived); Phase-6 Robin Fusion replaces it with
+        # minimal signal (conformance-derived); Phase-6 sh-review Fusion replaces it with
         # the real confidence object. Additive + fail-safe.
         try:
             from hermes_cli.review_loop.state import loop_capacity
             acceptance_packet["loop_capacity"] = loop_capacity(conformance)
         except Exception:
             _log.debug("WI-C9: loop_capacity annotation skipped for %s", epic["id"], exc_info=True)
-        # E4-S2: Final packet sanity — no placeholders cross to Robin
+        # E4-S2: Final packet sanity — no placeholders cross to sh-review
         from hermes_cli.headroom_guard import assert_no_placeholders
         try:
             assert_no_placeholders(acceptance_packet, context=f"acceptance_packet:{epic['id']}")
@@ -2557,20 +2557,20 @@ def find_unintegrated_done_tasks(
 # ---------------------------------------------------------------------------
 
 
-# --- In-loop Robin verdict courier -----------------------------------------
-# Records Robin's signed review verdicts automatically so a task leaves the
+# --- In-loop sh-review verdict courier -----------------------------------------
+# Records sh-review's signed review verdicts automatically so a task leaves the
 # review phase without a human running record-robin-verdict.sh by hand. This is
 # the PRODUCER of the ``verdict_recorded`` event that review_loop already
 # consumes. Out-of-band + HMAC integrity is enforced downstream by
 # record_review_verdict; this sweep only discovers WHICH signed verdicts are
-# pending on Robin and feeds them in. Fail-open: an unreachable Robin just
+# pending on sh-review and feeds them in. Fail-open: an unreachable sh-review just
 # leaves the verdicts queued for a later tick (never crashes the tick).
 
 _ROBIN_VERDICT_DIR = "~/.hermes/verdicts"
 
 
 def _host_verdict_key_path() -> str:
-    """Absolute path to the shared Robin verdict key on the HOST home.
+    """Absolute path to the shared sh-review verdict key on the HOST home.
 
     Worker profiles run with HOME=<host>/.hermes/profiles/<p>/home where the key
     is absent; strip that suffix so verification uses the real host key.
@@ -2583,9 +2583,9 @@ def _host_verdict_key_path() -> str:
 
 
 def _robin_list_verdict_files(robin_ssh: str, *, timeout: int = 20) -> dict:
-    """Map task_id -> newest signed-verdict path on Robin (out-of-band).
+    """Map task_id -> newest signed-verdict path on sh-review (out-of-band).
 
-    Returns {} on any ssh failure so an unreachable Robin never breaks the tick.
+    Returns {} on any ssh failure so an unreachable sh-review never breaks the tick.
     """
     try:
         proc = subprocess.run(
@@ -2642,9 +2642,9 @@ def sweep_pending_robin_verdicts(
     robin_ssh: str = "sh-review",
     key_path: Optional[str] = None,
 ) -> dict:
-    """Record signed Robin verdicts pending on Robin's host (in-loop courier).
+    """Record signed sh-review verdicts pending on sh-review's host (in-loop courier).
 
-    For each task on this board with a fresh signed verdict on Robin and no
+    For each task on this board with a fresh signed verdict on sh-review and no
     matching ``verdict_recorded`` event, fetch it out-of-band and honor it via
     :func:`record_review_verdict` (which re-verifies channel + HMAC + task match,
     then transitions the card). Idempotent (deduped by signature) and fail-open.
@@ -2657,7 +2657,7 @@ def sweep_pending_robin_verdicts(
     pending = _robin_list_verdict_files(robin_ssh)
     if not pending:
         return {"recorded": [], "rejected": [], "seen": 0}
-    # Candidates = Robin verdict task_ids present in THIS board's DB. conn is
+    # Candidates = sh-review verdict task_ids present in THIS board's DB. conn is
     # board-scoped (one DB per board; tasks has no board column), so the
     # IN-filter against this connection scopes candidates to the current board
     # -- same per-board-conn model as sweep_acceptance_tasks.
