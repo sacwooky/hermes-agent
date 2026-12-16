@@ -399,6 +399,11 @@ def _hermetic_environment(tmp_path, monkeypatch):
     (fake_hermes_home / "memories").mkdir()
     (fake_hermes_home / "skills").mkdir()
     monkeypatch.setenv("HERMES_HOME", str(fake_hermes_home))
+    # cli captures get_hermes_home() once at import; repoint it per test so
+    # config saved by one test is not loaded by the next one in this process.
+    _cli_mod = sys.modules.get("cli")
+    if _cli_mod is not None and hasattr(_cli_mod, "_hermes_home"):
+        monkeypatch.setattr(_cli_mod, "_hermes_home", fake_hermes_home)
 
     # 4. Deterministic locale / timezone / hashseed. CI runs in UTC with
     #    C.UTF-8 locale; local dev often doesn't. Pin everything.
@@ -440,6 +445,27 @@ def _hermetic_environment(tmp_path, monkeypatch):
 def _isolate_hermes_home(_hermetic_environment):
     """Alias preserved for any test that yields this name explicitly."""
     return None
+
+
+# ── Checkout config guard ────────────────────────────────────────────────────
+# cli.load_cli_config() falls back to <checkout>/cli-config.yaml. CI runs test
+# files as parallel processes in one checkout, so a test that creates that
+# file changes the config every other running test loads (fork PR #24: a
+# model-switch test leaked its model into test_ignore_user_config_flags.py).
+# Fail the test that creates it and remove the file so nothing else reads it.
+_CHECKOUT_CLI_CONFIG = PROJECT_ROOT / "cli-config.yaml"
+
+
+@pytest.fixture(autouse=True)
+def _checkout_cli_config_untouched():
+    existed = _CHECKOUT_CLI_CONFIG.exists()
+    yield
+    if not existed and _CHECKOUT_CLI_CONFIG.exists():
+        _CHECKOUT_CLI_CONFIG.unlink()
+        pytest.fail(
+            f"test created {_CHECKOUT_CLI_CONFIG}; patch cli._hermes_home or "
+            "cli.save_config_value so config writes stay in the test's tmp dir"
+        )
 
 
 # ── Live model-catalog fence ─────────────────────────────────────────────────
