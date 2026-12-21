@@ -487,6 +487,24 @@ def build_sc_messages(review_type: str, evidence_text: str, visual_evidence=None
     ]
 
 
+def _repair_json_escapes(text: str) -> str:
+    """Quote unknown escapes, consuming valid pairs so their tails stay literal."""
+    parts = []
+    cursor = 0
+    while (start := text.find("\\", cursor)) != -1:
+        parts.append(text[cursor:start])
+        pair = text[start:start + 2]
+        if pair == "\\u" and re.fullmatch(r"[0-9a-fA-F]{4}", text[start + 2:start + 6]):
+            cursor = start + 6
+        else:
+            if len(pair) < 2 or pair[1] not in '"\\/bfnrt':
+                parts.append("\\")
+            cursor = start + 2
+        parts.append(text[start:cursor])
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
 def parse_sc_reply(content: Any) -> Optional[dict[str, Any]]:
     """Parse a model reply into a JSON object, or ``None`` if unparseable.
 
@@ -501,8 +519,12 @@ def parse_sc_reply(content: Any) -> Optional[dict[str, Any]]:
     try:
         start = content.index("{")
         end = content.rindex("}") + 1
-        parsed = json.loads(content[start:end])
-    except (ValueError, json.JSONDecodeError):
+        body = content[start:end]
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError:
+            parsed = json.loads(_repair_json_escapes(body))
+    except ValueError:
         return None
     return parsed if isinstance(parsed, dict) else None
 
