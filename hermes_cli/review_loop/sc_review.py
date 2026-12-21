@@ -508,6 +508,10 @@ def _repair_json_escapes(text: str) -> str:
 def parse_sc_reply(content: Any) -> Optional[dict[str, Any]]:
     """Parse a model reply into a JSON object, or ``None`` if unparseable.
 
+    Strict json.loads runs first, and on JSONDecodeError the parser retries
+    exactly once after _repair_json_escapes doubles only the backslashes of
+    invalid escapes, with the caller still responsible for validating the result.
+
     Deliberately does NOT fill defaults: a hollow reply must stay hollow so the
     contract rejects it. Returning ``None`` lets the caller emit a fail-closed
     rejection rather than a fabricated pass.
