@@ -11,8 +11,8 @@
   "files": [
     {
       "source": "hermes_cli/review_loop/sc_review.py",
-      "candidate_sha256": "dfcceab6707d275e8296e4bcf0d3b4d42b54a01919ca3b879317f4559e23978f",
-      "required_live_preimage_sha256": "f4f57a2dbe90ace76fbfff60150e2c11e3dd6158394cddcd8df0fd4fa8e983ee",
+      "candidate_sha256": "1f920c59f3ef93c71ee2da38c9eb5cedc3d67cc5f62ccd341c1ca8e6dd09796b",
+      "required_live_preimage_sha256": "26bcd22f6cabcc59694c1ce8e061fb4c76d88e7b2b88845f793be09909b895c2",
       "live_path": "/srv/fluxlabs/repos/hermes-agent/hermes_cli/review_loop/sc_review.py",
       "git_mode": "100644",
       "live_mode": "0644"
