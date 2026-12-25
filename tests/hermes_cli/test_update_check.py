@@ -93,7 +93,7 @@ def test_check_for_updates_expired_cache(tmp_path, monkeypatch):
         result = check_for_updates()
 
     assert result == 5
-    # origin probe + is-shallow probe + git fetch + git rev-list
+    # origin probe + is-shallow probe + git ls-remote + git rev-list
     assert mock_run.call_count == 4
 
 
