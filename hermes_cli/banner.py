@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -192,6 +193,121 @@ def _check_via_rev(local_rev: str) -> Optional[int]:
     return 0 if upstream_rev == local_rev else UPDATE_AVAILABLE_NO_COUNT
 
 
+# Time allowed for the update check's own fetch before it is stopped.
+_UPDATE_FETCH_TIMEOUT_SECONDS = 10
+# The fetch downloads into this one directory inside ``.git/objects``. The
+# ``tmp_objdir-`` prefix is git's own for unfinished object directories, so
+# ``git gc`` also prunes it if this process dies before removing it.
+_UPDATE_FETCH_DIR = "tmp_objdir-hermes-update-check"
+# A directory older than this belongs to a check that died; younger means
+# another Hermes process is fetching right now.
+_UPDATE_FETCH_DIR_STALE_SECONDS = 600
+
+
+def _count_behind(repo_dir: Path, target: str) -> Optional[int]:
+    """Commits in ``target`` missing from HEAD; None if target isn't local."""
+    count = _git_stdout(["rev-list", "--count", f"HEAD..{target}"], cwd=repo_dir)
+    try:
+        return int(count) if count is not None else None
+    except ValueError:
+        return None
+
+
+def _remove_fetch_dir(path: Path) -> None:
+    def _make_writable(func, fpath, _exc):
+        # Git writes packs read-only, which blocks deletion on Windows.
+        try:
+            os.chmod(fpath, 0o700)
+            func(fpath)
+        except OSError:
+            pass
+
+    shutil.rmtree(path, onerror=_make_writable)
+
+
+def _stop_fetch(proc: subprocess.Popen) -> None:
+    """Stop git and its helpers: SIGTERM, wait, then SIGKILL what is left.
+
+    The whole process group is signalled. Killing only the parent can leave
+    ``git index-pack`` running, which then finishes writing the pack.
+    """
+    if os.name == "nt":
+        proc.kill()
+        proc.wait()
+        return
+    os.killpg(proc.pid, signal.SIGTERM)  # windows-footgun: ok — POSIX branch
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — POSIX branch
+    except (ProcessLookupError, PermissionError):
+        pass  # every process in the group already exited
+    proc.wait()
+
+
+def _fetch_main(repo_dir: Path) -> bool:
+    """Download origin's main, and nothing else, into the local checkout.
+
+    All or nothing. A fetch that is stopped, even by SIGTERM, leaves its
+    partial ``tmp_pack_*`` (or a finished but unused pack) in
+    ``objects/pack``, and SIGKILL also leaves a ``.keep`` that stops
+    ``git gc`` from ever removing it. So git writes to a throwaway object
+    directory, and the pack is moved into place only after git succeeded.
+    """
+    objects = _git_stdout(["rev-parse", "--git-path", "objects"], cwd=repo_dir)
+    if not objects:
+        return False
+    objects_dir = (repo_dir / objects).resolve()
+    fetch_dir = objects_dir / _UPDATE_FETCH_DIR
+    try:
+        if time.time() - fetch_dir.stat().st_mtime < _UPDATE_FETCH_DIR_STALE_SECONDS:
+            return False
+        _remove_fetch_dir(fetch_dir)
+    except FileNotFoundError:
+        pass
+    fetch_dir.mkdir()  # fails if another process created it first
+
+    try:
+        proc = subprocess.Popen(
+            [
+                "git",
+                # Always keep one pack (never loose objects), and never let
+                # automatic gc run against the throwaway directory.
+                "-c", "fetch.unpackLimit=1", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+                # Empty refmap: no ref may point at objects not moved in yet.
+                "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--refmap=",
+                "origin", "refs/heads/main",
+            ],
+            cwd=str(repo_dir),
+            env={
+                **os.environ,
+                "GIT_OBJECT_DIRECTORY": str(fetch_dir),
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects_dir),
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            returncode = proc.wait(timeout=_UPDATE_FETCH_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            _stop_fetch(proc)
+            return False
+        if returncode != 0:
+            return False
+        packs = [f for f in (fetch_dir / "pack").glob("pack-*") if f.suffix != ".keep"]
+        (objects_dir / "pack").mkdir(exist_ok=True)
+        # The .idx makes a pack visible to git, so it goes last.
+        for f in sorted(packs, key=lambda f: f.suffix == ".idx"):
+            os.replace(f, objects_dir / "pack" / f.name)
+        return True
+    finally:
+        _remove_fetch_dir(fetch_dir)
+
+
 def _check_via_local_git(repo_dir: Path) -> Optional[int]:
     """Count commits behind origin/main in a local checkout."""
     origin_url = _git_stdout(["remote", "get-url", "origin"], cwd=repo_dir)
@@ -210,20 +326,16 @@ def _check_via_local_git(repo_dir: Path) -> Optional[int]:
     shallow = _git_stdout(["rev-parse", "--is-shallow-repository"], cwd=repo_dir)
     is_shallow = shallow == "true"
 
-    try:
-        fetch_args = ["git", "fetch", "origin"]
-        if is_shallow:
-            fetch_args += ["--depth", "1"]
-        fetch_args.append("--quiet")
-        subprocess.run(
-            fetch_args,
-            capture_output=True, timeout=10,
-            cwd=str(repo_dir),
-        )
-    except Exception:
-        pass  # Offline or timeout — use stale refs, that's fine
-
     if is_shallow:
+        try:
+            subprocess.run(
+                ["git", "fetch", "origin", "--depth", "1", "--quiet"],
+                capture_output=True, timeout=10,
+                cwd=str(repo_dir),
+            )
+        except Exception:
+            pass  # Offline or timeout — use stale refs, that's fine
+
         # No history to count across the shallow boundary. `origin/main` may not
         # be a tracking ref in a `clone --depth 1`, so prefer FETCH_HEAD (just
         # updated by the fetch above) and fall back to origin/main.
@@ -236,17 +348,26 @@ def _check_via_local_git(repo_dir: Path) -> Optional[int]:
             return None
         return 0 if head_rev == target_rev else UPDATE_AVAILABLE_NO_COUNT
 
-    try:
-        result = subprocess.run(
-            ["git", "rev-list", "--count", "HEAD..origin/main"],
-            capture_output=True, text=True, timeout=5,
-            cwd=str(repo_dir),
-        )
-        if result.returncode == 0:
-            return int(result.stdout.strip())
-    except Exception:
-        pass
-    return None
+    # Ask for main's commit first (downloads nothing) and fetch only when that
+    # commit isn't here yet.
+    listing = _git_stdout(["ls-remote", "origin", "refs/heads/main"], cwd=repo_dir, timeout=10)
+    if listing:
+        remote_rev = listing.split()[0]
+        behind = _count_behind(repo_dir, remote_rev)
+        if behind is None:
+            try:
+                fetched = _fetch_main(repo_dir)
+            except Exception:
+                fetched = False
+            if fetched:
+                behind = _count_behind(repo_dir, remote_rev)
+                if behind is not None:
+                    _git_stdout(["update-ref", "refs/remotes/origin/main", remote_rev], cwd=repo_dir)
+        if behind is not None:
+            return behind
+
+    # Offline or timeout — use stale refs, that's fine
+    return _count_behind(repo_dir, "origin/main")
 
 
 def _version_tuple(v: str) -> tuple[int, ...]:
