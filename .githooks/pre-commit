@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python3 -I .github/secret-scan.py staged
